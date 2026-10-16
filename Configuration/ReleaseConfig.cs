@@ -9,7 +9,7 @@ namespace FirestoneCardsRenderer
 {
     public class ReleaseConfig 
     {
-        public static long PATCH_NUMBER = 251332;
+        public static long PATCH_NUMBER = 254477;
 
         // Cards config
         public static bool USE_CARDS_DIFF = true;
@@ -17,7 +17,7 @@ namespace FirestoneCardsRenderer
         public static bool USE_LOCAL_CARDS = false;
         public static bool USE_SAVE = true;
         public static int NUMBER_OF_CARD_BACKS_TO_RENDER = 30;
-        public static int NUMBER_OF_CARD_PACKS_TO_RENDER = 30;
+        public static int NUMBER_OF_CARD_PACKS_TO_RENDER = 30; 
 
         public static string DESTINATION_ROOT_FOLDER = $"E:\\hearthstone_images\\{ReleaseConfig.PATCH_NUMBER}";
 
@@ -45,12 +45,13 @@ namespace FirestoneCardsRenderer
         };
         public static List<Predicate<ReferenceCard>> CARD_PREDICATES = new List<Predicate<ReferenceCard>>()
         {
-            //(ReferenceCard card) => (card.set == "Gift")
+            //(ReferenceCard card) => (card.additionalCosts != null)
         };
 
         public static List<string> CARD_IDS_TO_CLEAR = new List<string>()
         {
-            //"WC_023",
+            //"BG36_115",
+            //"BG36_115_G",
         };
 
         public static List<int> PACKS_TO_RENDER = new List<int>()
