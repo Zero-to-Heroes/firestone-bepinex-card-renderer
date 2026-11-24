@@ -12,6 +12,20 @@ namespace FirestoneCardsRenderer
         private static Material _cachedWhiteMat;
         private static Material _cachedTransparentMat;
 
+        private const int MAX_PENDING_SAVES = 32;
+        private static int _pendingSaves = 0;
+
+        /// <summary>
+        /// Waits until every background PNG save has been written to disk.
+        /// </summary>
+        public static IEnumerator WaitForPendingSaves()
+        {
+            while (_pendingSaves > 0)
+            {
+                yield return null;
+            }
+        }
+
         /// <summary>
         /// The last alpha mask captured by CaptureAlphaMask.
         /// Caller is responsible for cleanup via DestroyImmediate.
@@ -36,47 +50,44 @@ namespace FirestoneCardsRenderer
             int x, int y, int width, int height)
         {
             RendererPlugin.Logger.LogInfo($"\t capturing screenshot");
+            // Don't let background PNG encodes pile up (each one holds a few MB of raw pixels)
+            while (_pendingSaves > MAX_PENDING_SAVES)
+            {
+                yield return null;
+            }
+            if (!Directory.Exists(destFolder))
+            {
+                Directory.CreateDirectory(destFolder);
+            }
             yield return new WaitForEndOfFrame();
 
             // 1. Capture RGB image
-            Texture2D rgbImage = new Texture2D(width, height, TextureFormat.RGB24, false);
-            var destPathRgb = Path.Combine(destFolder, fileName.Replace(".png", "_rgb.png"));
-            rgbImage.ReadPixels(new Rect(x, y, width, height), 0, 0);
-            rgbImage.Apply();
-            var encoded = rgbImage.EncodeToPNG();
-            if (!Directory.Exists(destFolder))
-            { 
-                Directory.CreateDirectory(destFolder);
-            }
-            SavePNGAsync(destPathRgb, encoded);
-            //yield return new WaitForSeconds(99999);
+            Texture2D captureTex = new Texture2D(width, height, TextureFormat.RGB24, false);
+            captureTex.ReadPixels(new Rect(x, y, width, height), 0, 0);
+            Color32[] rgbPixels = captureTex.GetPixels32();
+            SavePNGAsync(Path.Combine(destFolder, fileName.Replace(".png", "_rgb.png")),
+                captureTex.GetRawTextureData(), 3, width, height);
 
             // 2. Apply white material (cached)
             ApplyWhiteMaterial(targetObject);
             yield return new WaitForEndOfFrame();
 
-            // 3. Capture alpha mask
-            Texture2D alphaImage = new Texture2D(width, height, TextureFormat.RGB24, false);
             Texture2D finalImage = null;
-            var destPathAlpha = Path.Combine(destFolder, fileName.Replace(".png", "_alphaSource.png"));
             try
             {
-
-                alphaImage.ReadPixels(new Rect(x, y, width, height), 0, 0);
-                alphaImage.Apply();
-                SavePNGAsync(destPathAlpha, alphaImage.EncodeToPNG());
+                // 3. Capture alpha mask (white silhouette on black), reusing the capture texture
+                captureTex.ReadPixels(new Rect(x, y, width, height), 0, 0);
+                Color32[] alphaPixels = captureTex.GetPixels32();
+                SavePNGAsync(Path.Combine(destFolder, fileName.Replace(".png", "_alphaSource.png")),
+                    captureTex.GetRawTextureData(), 3, width, height);
 
                 // 4. Combine RGB + alpha
-                finalImage = new Texture2D(width, height, TextureFormat.RGBA32, false);
-                for (int yy = 0; yy < height; yy++)
+                for (int i = 0; i < rgbPixels.Length; i++)
                 {
-                    for (int xx = 0; xx < width; xx++)
-                    {
-                        Color rgb = rgbImage.GetPixel(xx, yy);
-                        float alpha = alphaImage.GetPixel(xx, yy).r > 0 ? 255 : 0; // assumes white mask on black
-                        finalImage.SetPixel(xx, yy, new Color(rgb.r, rgb.g, rgb.b, alpha));
-                    }
+                    rgbPixels[i].a = alphaPixels[i].r > 0 ? (byte)255 : (byte)0;
                 }
+                finalImage = new Texture2D(width, height, TextureFormat.RGBA32, false);
+                finalImage.SetPixels32(rgbPixels);
                 finalImage.Apply();
             }
             catch (Exception e)
@@ -84,12 +95,9 @@ namespace FirestoneCardsRenderer
                 RendererPlugin.Logger.LogInfo($"\t\t\tCould not capture alpha mask {e}");
             }
 
-            //yield return new WaitForSeconds(999999);
-            // 5. Resize to target width
-            yield return new WaitForEndOfFrame();
+            // 5. Resize to target widths (GPU blit, no need to wait for another frame)
             try
             {
-
                 foreach (var targetWidth in targetWidths)
                 {
                     Texture2D scaledImage = ScaleTexture(finalImage, targetWidth);
@@ -100,42 +108,22 @@ namespace FirestoneCardsRenderer
                         Directory.CreateDirectory(targetDir);
                     }
                     RendererPlugin.Logger.LogInfo($"\t\t\tSaving screenshot to {destPath}");
-                    SavePNGAsync(destPath, scaledImage.EncodeToPNG());
+                    SavePNGAsync(destPath, scaledImage.GetRawTextureData(), 4, scaledImage.width, scaledImage.height);
                     DestroyImmediate(scaledImage);
-                    scaledImage = null; // PATCH: Null out reference
-                }
-
-                // Cleanup
-                if (rgbImage != null)
-                {
-                    DestroyImmediate(rgbImage);
-                    rgbImage = null;
-                }
-                if (alphaImage != null)
-                {
-                    DestroyImmediate(alphaImage);
-                    alphaImage = null;
-                }
-                if (finalImage != null)
-                {
-                    DestroyImmediate(finalImage);
-                    finalImage = null;
                 }
             }
             catch (Exception e)
             {
-                RendererPlugin.Logger.LogInfo($"\t\t\tCould not clean up 1 {e}");
+                RendererPlugin.Logger.LogInfo($"\t\t\tCould not scale screenshot {e}");
             }
-            //try
-            //{
-            //    File.Delete(destPathAlpha);
-            //    File.Delete(destPathRgb);
-            //}
-            //catch (Exception e)
-            //{
-            //    RendererPlugin.Logger.LogInfo($"\t\t\tCould not clean up {e}");
-            //}
-
+            finally
+            {
+                DestroyImmediate(captureTex);
+                if (finalImage != null)
+                {
+                    DestroyImmediate(finalImage);
+                }
+            }
             yield break;
         }
 
@@ -451,11 +439,32 @@ namespace FirestoneCardsRenderer
                 try
                 {
                     File.WriteAllBytes(filePath, data);
-                    //Debug.Log($"Saved PNG async to: {filePath}");
                 }
                 catch (System.Exception ex)
                 {
                     Debug.LogError($"Failed to save PNG to {filePath}: {ex}");
+                }
+            });
+        }
+
+        // Encodes raw texture bytes (RGB24 / RGBA32) to PNG on a worker thread, so the main thread only pays for the GPU readback.
+        private void SavePNGAsync(string filePath, byte[] rawData, int channels, int width, int height)
+        {
+            System.Threading.Interlocked.Increment(ref _pendingSaves);
+            Task.Run(() =>
+            {
+                try
+                {
+                    var png = PngEncoder.Encode(rawData, width, height, channels);
+                    File.WriteAllBytes(filePath, png);
+                }
+                catch (System.Exception ex)
+                {
+                    RendererPlugin.Logger.LogError($"Failed to save PNG to {filePath}: {ex}");
+                }
+                finally
+                {
+                    System.Threading.Interlocked.Decrement(ref _pendingSaves);
                 }
             });
         }

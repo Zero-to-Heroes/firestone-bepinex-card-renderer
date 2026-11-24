@@ -19,6 +19,9 @@ namespace FirestoneCardsRenderer
     {
         // PATCH: Track how many cards have been rendered since last GC
         private int _cardsRenderedSinceLastGC = 0;
+        private System.Diagnostics.Stopwatch _perfTotal;
+        private const int SPELL_SETTLE_MIN_FRAMES = 3;
+        private const long SPELL_SETTLE_MAX_MS = 500;
 
         public IEnumerator BuildCardScreenshots()
         {
@@ -172,6 +175,7 @@ namespace FirestoneCardsRenderer
                 }
             }
 
+            yield return StartCoroutine(ScreenshotHandler.WaitForPendingSaves());
             RendererPlugin.Logger.LogInfo($"Job's done");
             yield break;
         }
@@ -196,6 +200,7 @@ namespace FirestoneCardsRenderer
                 : ActorNames.GetHandActor(entityDef, premium);
 
             var completionSource = new TaskCompletionSource<bool>();
+            _perfTotal = System.Diagnostics.Stopwatch.StartNew();
 
             AssetLoader.Get().InstantiatePrefab(
                 actorName,
@@ -214,12 +219,14 @@ namespace FirestoneCardsRenderer
             EntityDef entityDef, TAG_PREMIUM premium, bool isBg, bool isHero, bool mercNoStat, string dir, string fileName,
             TaskCompletionSource<bool> completionSource)
         {
+            var loadMs = _perfTotal.ElapsedMilliseconds;
             Actor actor = cardGo.GetComponent<Actor>();
             actor.TurnOffCollider();
             SetupActor(actor, entityDef, premium);
             // Actor.cs L4221
             LayerUtils.SetLayer(actor.gameObject, GameLayer.IgnoreFullScreenEffects);
             yield return StartCoroutine(UpdateActor(actor, isBg, isHero, mercNoStat, entityDef, cardGo));
+            var updateMs = _perfTotal.ElapsedMilliseconds;
 
             yield return StartCoroutine(GetComponent<ScreenshotHandler>().CaptureScreenshot(
                 targetObject: cardGo,
@@ -236,7 +243,9 @@ namespace FirestoneCardsRenderer
                     : ReleaseConfig.ScreeshotSizes.CardStartY))
             );
 
+            var captureMs = _perfTotal.ElapsedMilliseconds;
             DestroyImmediate(cardGo);
+            RendererPlugin.Logger.LogInfo($"\t[perf] {fileName} load={loadMs} update={updateMs - loadMs} capture={captureMs - updateMs} total={_perfTotal.ElapsedMilliseconds}");
 
             // PATCH: Force GC and unload unused assets every 50 cards
             _cardsRenderedSinceLastGC++;
@@ -276,75 +285,44 @@ namespace FirestoneCardsRenderer
                 {
                     actor.m_manaObject.SetActive(false);
                 }
+                // Activate every spell the card needs first, then wait once for all of them to settle
+                var spells = new List<Spell>();
                 if (entityDef.IsHeroPower())
                 {
-                    actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM);
-                    yield return new WaitForSecondsRealtime(0.5f);
+                    spells.Add(actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM));
                 }
                 else if (entityDef.HasTag(GAME_TAG.BACON_TIMEWARPED))
                 {
                     // Timewarped cards use TIME_TAVERN_TIER_ICON (see Actor.GetTechLevelSpellType), not TECH_LEVEL_MANA_GEM
-                    Spell techLevelManaGemSpell = actor.GetTechLevelSpell();
-                    RendererPlugin.Logger.LogInfo($"\t\tTimewarped tier spell {actor.GetTechLevelSpellType()} found={techLevelManaGemSpell != null}");
-                    if (techLevelManaGemSpell != null)
-                    {
-                        techLevelManaGemSpell.GetComponent<PlayMakerFSM>().FsmVariables.GetFsmInt("TechLevel").Value = actor.GetEntityDef().GetTechLevel();
-                        techLevelManaGemSpell.ActivateState(SpellStateType.BIRTH);
-                        RemoveLeftoverShadows(techLevelManaGemSpell.transform);
-                        yield return new WaitForSecondsRealtime(0.5f);
-                    }
+                    spells.Add(ActivateTechLevelSpell(actor, actor.GetTechLevelSpell()));
                     actor.m_costTextMesh.Text = Convert.ToString(actor.GetEntityDef().GetTag(GAME_TAG.COST));
                     actor.EnableAlternateCostTextPosition(true);
                     actor.UpdateManaGemOffset();
                     // The alt tavern coin (orange chronum gem) is registered in the actor's spell table under a type
                     // that doesn't match SpellType.COST_ALT_TAVERN_COIN in this client, so look it up by prefab name.
-                    ActivateTimewarpedCostGem(actor, entityDef);
-                    yield return new WaitForSecondsRealtime(0.5f);
-                    //var shield = actor.m_tierShieldObject;
-                    //RendererPlugin.Logger.LogInfo($"shield {shield != null} {shield}");
-                    //RendererPlugin.Logger.LogInfo($"shield material {shield?.GetComponent<Renderer>()?.material}");
-                    //RendererPlugin.Logger.LogInfo($"actor textures");
-                    //Utils.LogTexturesForComponent(actor, 0);
-                    //RendererPlugin.Logger.LogInfo($"shield textures"); 
-                    //Component[] components = shield?.transform.GetComponents(typeof(Component)) ?? [];
-                    //foreach (Component component in components)
-                    //{
-                    //    RendererPlugin.Logger.LogInfo($"shield component {component}"); 
-                    //    Utils.LogTexturesForComponent(component, 0);
-                    //}
+                    spells.Add(ActivateTimewarpedCostGem(actor, entityDef));
                 }
                 else if (entityDef.IsMinion())
                 {
-                    Spell techLevelManaGemSpell = actor.GetSpell(SpellType.TECH_LEVEL_MANA_GEM);
-                    if (techLevelManaGemSpell != null)
-                    {
-                        techLevelManaGemSpell.GetComponent<PlayMakerFSM>().FsmVariables.GetFsmInt("TechLevel").Value = actor.GetEntityDef().GetTechLevel();
-                        techLevelManaGemSpell.ActivateState(SpellStateType.BIRTH);
-                        RemoveLeftoverShadows(techLevelManaGemSpell.transform);
-                        yield return new WaitForSecondsRealtime(0.5f);
-                    }
+                    spells.Add(ActivateTechLevelSpell(actor, actor.GetSpell(SpellType.TECH_LEVEL_MANA_GEM)));
                 }
                 else if (entityDef.IsBaconSpell())
                 {
-                    Spell techLevelManaGemSpell = actor.GetSpell(SpellType.TECH_LEVEL_MANA_GEM);
-                    if (techLevelManaGemSpell != null)
-                    {
-                        techLevelManaGemSpell.GetComponent<PlayMakerFSM>().FsmVariables.GetFsmInt("TechLevel").Value = actor.GetEntityDef().GetTechLevel();
-                        techLevelManaGemSpell.ActivateState(SpellStateType.BIRTH);
-                        RemoveLeftoverShadows(techLevelManaGemSpell.transform);
-                        yield return new WaitForSecondsRealtime(0.5f);
-                    }
+                    spells.Add(ActivateTechLevelSpell(actor, actor.GetSpell(SpellType.TECH_LEVEL_MANA_GEM)));
                     actor.m_costTextMesh.Text = Convert.ToString(actor.GetEntityDef().GetTag(GAME_TAG.COST));
                     actor.EnableAlternateCostTextPosition(true);
                     actor.UpdateManaGemOffset();
-                    actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM_BACON_SPELL);
-                    yield return new WaitForSecondsRealtime(0.5f);
+                    spells.Add(actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM_BACON_SPELL));
                 }
                 else if (entityDef.IsBattlegroundTrinket())
                 {
                     actor.m_costTextMesh.Text = Convert.ToString(actor.GetEntityDef().GetTag(GAME_TAG.COST));
-                    actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM);
-                    yield return new WaitForSecondsRealtime(0.5f);
+                    spells.Add(actor.ActivateSpellBirthState(SpellType.COIN_MANA_GEM));
+                }
+                spells.RemoveAll(sp => sp == null);
+                if (spells.Count > 0)
+                {
+                    yield return StartCoroutine(WaitForSpellsToSettle(spells));
                 }
             }
             if (isHero)
@@ -426,7 +404,7 @@ namespace FirestoneCardsRenderer
             }
         }
 
-        private void ActivateTimewarpedCostGem(Actor actor, EntityDef entityDef)
+        private Spell ActivateTimewarpedCostGem(Actor actor, EntityDef entityDef)
         {
             var spellType = SpellType.COST_ALT_TAVERN_COIN;
             var table = (SpellTable)AccessTools.Field(typeof(Actor), "m_sharedSpellTable").GetValue(actor);
@@ -436,7 +414,40 @@ namespace FirestoneCardsRenderer
                 spellType = entry.m_Type;
             }
             var spell = actor.ActivateSpellBirthState(spellType);
-            RendererPlugin.Logger.LogInfo($"		Timewarped cost gem {spellType} found={spell != null}");
+            RendererPlugin.Logger.LogInfo($"\t\tTimewarped cost gem {spellType} found={spell != null}");
+            return spell;
+        }
+
+        private Spell ActivateTechLevelSpell(Actor actor, Spell spell)
+        {
+            if (spell == null)
+            {
+                return null;
+            }
+            spell.GetComponent<PlayMakerFSM>().FsmVariables.GetFsmInt("TechLevel").Value = actor.GetEntityDef().GetTechLevel();
+            spell.ActivateState(SpellStateType.BIRTH);
+            RemoveLeftoverShadows(spell.transform);
+            return spell;
+        }
+
+        // Waits until all the spells have left their BIRTH state (and at least a few frames have been rendered),
+        // capped so that a spell that never transitions can't stall the run.
+        private IEnumerator WaitForSpellsToSettle(List<Spell> spells)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int frames = 0;
+            bool settled = false;
+            while (true)
+            {
+                yield return null;
+                frames++;
+                settled = spells.All(sp => sp == null || sp.GetActiveState() != SpellStateType.BIRTH);
+                if ((settled && frames >= SPELL_SETTLE_MIN_FRAMES) || sw.ElapsedMilliseconds >= SPELL_SETTLE_MAX_MS)
+                {
+                    break;
+                }
+            }
+            RendererPlugin.Logger.LogInfo($"\t\tSpells settled={settled} after {frames} frames / {sw.ElapsedMilliseconds}ms: {string.Join(",", spells.Select(sp => sp == null ? "null" : sp.GetActiveState().ToString()))}");
         }
 
         private void RemoveNamedElements(Transform transform, string[] names)

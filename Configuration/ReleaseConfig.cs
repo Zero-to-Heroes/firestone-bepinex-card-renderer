@@ -9,12 +9,12 @@ namespace FirestoneCardsRenderer
 {
     public class ReleaseConfig 
     {
-        public static long PATCH_NUMBER = 254477;
+        public static long PATCH_NUMBER = 202611242;
 
         // Cards config
         public static bool USE_CARDS_DIFF = true;
         public static bool OVERRIDE_EXISTING_FILES = true;
-        public static bool USE_LOCAL_CARDS = false;
+        public static bool USE_LOCAL_CARDS = true;
         public static bool USE_SAVE = true;
         public static int NUMBER_OF_CARD_BACKS_TO_RENDER = 30;
         public static int NUMBER_OF_CARD_PACKS_TO_RENDER = 30; 
@@ -24,10 +24,10 @@ namespace FirestoneCardsRenderer
         public static List<Locale> LOCALES = new List<Locale>() {
             Locale.enUS,
             Locale.frFR,
-            Locale.jaJP,
-            Locale.deDE,
             Locale.zhCN,
             Locale.zhTW,
+            Locale.jaJP,
+            Locale.deDE,
             Locale.ruRU,
             Locale.itIT,
             Locale.esES,
@@ -50,8 +50,9 @@ namespace FirestoneCardsRenderer
 
         public static List<string> CARD_IDS_TO_CLEAR = new List<string>()
         {
-            //"BG36_115",
-            //"BG36_115_G",
+            //"ICC_096",
+            //"BG36_333",
+            //"BG36_333_G",
         };
 
         public static List<int> PACKS_TO_RENDER = new List<int>()
