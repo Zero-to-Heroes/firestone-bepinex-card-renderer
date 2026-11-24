@@ -283,7 +283,9 @@ namespace FirestoneCardsRenderer
                 }
                 else if (entityDef.HasTag(GAME_TAG.BACON_TIMEWARPED))
                 {
-                    Spell techLevelManaGemSpell = actor.GetSpell(SpellType.TECH_LEVEL_MANA_GEM);
+                    // Timewarped cards use TIME_TAVERN_TIER_ICON (see Actor.GetTechLevelSpellType), not TECH_LEVEL_MANA_GEM
+                    Spell techLevelManaGemSpell = actor.GetTechLevelSpell();
+                    RendererPlugin.Logger.LogInfo($"\t\tTimewarped tier spell {actor.GetTechLevelSpellType()} found={techLevelManaGemSpell != null}");
                     if (techLevelManaGemSpell != null)
                     {
                         techLevelManaGemSpell.GetComponent<PlayMakerFSM>().FsmVariables.GetFsmInt("TechLevel").Value = actor.GetEntityDef().GetTechLevel();
@@ -294,7 +296,9 @@ namespace FirestoneCardsRenderer
                     actor.m_costTextMesh.Text = Convert.ToString(actor.GetEntityDef().GetTag(GAME_TAG.COST));
                     actor.EnableAlternateCostTextPosition(true);
                     actor.UpdateManaGemOffset();
-                    actor.ActivateSpellBirthState(SpellType.COST_ALT_TAVERN_COIN);
+                    // The alt tavern coin (orange chronum gem) is registered in the actor's spell table under a type
+                    // that doesn't match SpellType.COST_ALT_TAVERN_COIN in this client, so look it up by prefab name.
+                    ActivateTimewarpedCostGem(actor, entityDef);
                     yield return new WaitForSecondsRealtime(0.5f);
                     //var shield = actor.m_tierShieldObject;
                     //RendererPlugin.Logger.LogInfo($"shield {shield != null} {shield}");
@@ -420,6 +424,19 @@ namespace FirestoneCardsRenderer
                 default:
                     return "";
             }
+        }
+
+        private void ActivateTimewarpedCostGem(Actor actor, EntityDef entityDef)
+        {
+            var spellType = SpellType.COST_ALT_TAVERN_COIN;
+            var table = (SpellTable)AccessTools.Field(typeof(Actor), "m_sharedSpellTable").GetValue(actor);
+            var entry = table?.m_Table.FirstOrDefault(e => e.m_SpellPrefabName != null && e.m_SpellPrefabName.Contains("CardsCostAltTavernCoin"));
+            if (entry != null)
+            {
+                spellType = entry.m_Type;
+            }
+            var spell = actor.ActivateSpellBirthState(spellType);
+            RendererPlugin.Logger.LogInfo($"		Timewarped cost gem {spellType} found={spell != null}");
         }
 
         private void RemoveNamedElements(Transform transform, string[] names)
