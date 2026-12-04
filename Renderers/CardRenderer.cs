@@ -226,6 +226,12 @@ namespace FirestoneCardsRenderer
             // Actor.cs L4221
             LayerUtils.SetLayer(actor.gameObject, GameLayer.IgnoreFullScreenEffects);
             yield return StartCoroutine(UpdateActor(actor, isBg, isHero, mercNoStat, entityDef, cardGo));
+            if (premium == TAG_PREMIUM.SIGNATURE)
+            {
+                // Let the prefab initialize before selecting its static rules-text layout.
+                yield return null;
+                actor.TurnSignatureTextOn(animate: false);
+            }
             var updateMs = _perfTotal.ElapsedMilliseconds;
 
             yield return StartCoroutine(GetComponent<ScreenshotHandler>().CaptureScreenshot(
