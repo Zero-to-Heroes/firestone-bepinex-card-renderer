@@ -9,6 +9,126 @@ namespace FirestoneCardsRenderer
 
     public class ScreenshotHandler : MonoBehaviour
     {
+        public IEnumerator CaptureFullCard(string destFolder, string fileName, int[] targetWidths,
+            int x, int y, int width, int height)
+        {
+            while (_pendingSaves >= MAX_PENDING_SAVES)
+            {
+                yield return null;
+            }
+            yield return new WaitForEndOfFrame();
+
+            var camera = Camera.main;
+            var previousTarget = camera.targetTexture;
+            var previousActive = RenderTexture.active;
+            var previousFlags = camera.clearFlags;
+            var previousColor = camera.backgroundColor;
+            var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24, RenderTextureFormat.ARGB32);
+            var black = new Texture2D(width, height, TextureFormat.RGB24, false);
+            var white = new Texture2D(width, height, TextureFormat.RGB24, false);
+            try
+            {
+                var crop = new Rect(x, y, width, height);
+                camera.targetTexture = target;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                ReadBackdrop(camera, target, Color.black, crop, black);
+                ReadBackdrop(camera, target, Color.white, crop, white);
+
+                Directory.CreateDirectory(destFolder);
+                SavePNGAsync(Path.Combine(destFolder, fileName.Replace(".png", "_rgb.png")),
+                    black.GetRawTextureData(), 3, width, height);
+                SavePNGAsync(Path.Combine(destFolder, fileName.Replace(".png", "_white.png")),
+                    white.GetRawTextureData(), 3, width, height);
+
+                bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+                foreach (int targetWidth in targetWidths)
+                {
+                    // Resize the composites before recovering straight RGB to avoid dark fringes.
+                    var scaledBlack = ScaleTexture(black, targetWidth);
+                    Texture2D scaledWhite = null;
+                    try
+                    {
+                        scaledWhite = ScaleTexture(white, targetWidth);
+                        byte[] rgba = RecoverCardPixels(scaledBlack.GetPixels32(), scaledWhite.GetPixels32(), linear);
+                        var targetDir = Path.Combine(destFolder, targetWidth.ToString());
+                        Directory.CreateDirectory(targetDir);
+                        SavePNGAsync(Path.Combine(targetDir, fileName), rgba, 4, scaledBlack.width, scaledBlack.height);
+                    }
+                    finally
+                    {
+                        DestroyImmediate(scaledBlack);
+                        DestroyImmediate(scaledWhite);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                RendererPlugin.Logger.LogError($"Could not capture card {fileName}: {e}");
+            }
+            finally
+            {
+                camera.targetTexture = previousTarget;
+                camera.clearFlags = previousFlags;
+                camera.backgroundColor = previousColor;
+                RenderTexture.active = previousActive;
+                RenderTexture.ReleaseTemporary(target);
+                DestroyImmediate(black);
+                DestroyImmediate(white);
+            }
+        }
+
+        private static void ReadBackdrop(Camera camera, RenderTexture target, Color background, Rect crop,
+            Texture2D composite)
+        {
+            camera.backgroundColor = background;
+            camera.Render();
+            RenderTexture.active = target;
+            composite.ReadPixels(crop, 0, 0);
+            composite.Apply();
+        }
+
+        private static byte[] RecoverCardPixels(Color32[] black, Color32[] white, bool linear)
+        {
+            var values = new float[256];
+            for (int i = 0; i < values.Length; i++)
+            {
+                float channel = i / 255f;
+                values[i] = linear ? Mathf.GammaToLinearSpace(channel) : channel;
+            }
+
+            var rgba = new byte[black.Length * 4];
+            for (int i = 0; i < black.Length; i++)
+            {
+                Color32 dark = black[i];
+                Color32 light = white[i];
+                float red = values[dark.r];
+                float green = values[dark.g];
+                float blue = values[dark.b];
+                // White minus black is the backdrop contribution (1 - alpha) in blend space.
+                float alpha = Mathf.Clamp01(1f - (values[light.r] - red + values[light.g] - green
+                    + values[light.b] - blue) / 3f);
+                byte opacity = ToByte(alpha);
+                if (opacity == 0)
+                {
+                    continue;
+                }
+
+                int offset = i * 4;
+                rgba[offset] = EncodeChannel(red / alpha, linear);
+                rgba[offset + 1] = EncodeChannel(green / alpha, linear);
+                rgba[offset + 2] = EncodeChannel(blue / alpha, linear);
+                rgba[offset + 3] = opacity;
+            }
+            return rgba;
+        }
+
+        private static byte EncodeChannel(float channel, bool linear)
+        {
+            return ToByte(linear ? Mathf.LinearToGammaSpace(Mathf.Clamp01(channel)) : channel);
+        }
+
+        private static byte ToByte(float channel) => (byte)Mathf.RoundToInt(Mathf.Clamp01(channel) * 255f);
+
         private static Material _cachedWhiteMat;
         private static Material _cachedTransparentMat;
 
@@ -416,6 +536,7 @@ namespace FirestoneCardsRenderer
             int targetHeight = Mathf.RoundToInt(targetWidth * aspect);
 
             RenderTexture rt = RenderTexture.GetTemporary(targetWidth, targetHeight, 0);
+            var previousActive = RenderTexture.active;
             RenderTexture.active = rt;
 
             // Blit using default scale and offset (no distortion)
@@ -426,7 +547,7 @@ namespace FirestoneCardsRenderer
             result.ReadPixels(new Rect(0, 0, targetWidth, targetHeight), 0, 0);
             result.Apply();
 
-            RenderTexture.active = null;
+            RenderTexture.active = previousActive;
             RenderTexture.ReleaseTemporary(rt);
 
             return result;

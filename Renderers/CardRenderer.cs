@@ -234,15 +234,14 @@ namespace FirestoneCardsRenderer
             }
             var updateMs = _perfTotal.ElapsedMilliseconds;
 
-            yield return StartCoroutine(GetComponent<ScreenshotHandler>().CaptureScreenshot(
-                targetObject: cardGo,
+            yield return StartCoroutine(GetComponent<ScreenshotHandler>().CaptureFullCard(
                 destFolder: dir,
                 fileName: fileName,
                 targetWidths: new int[] { 512, 256 },
                 width: ReleaseConfig.ScreeshotSizes.CardWidth,
                 height: isHero ? ReleaseConfig.ScreeshotSizes.CardHeroHeight : ReleaseConfig.ScreeshotSizes.CardHeight,
-                startX: ReleaseConfig.ScreeshotSizes.CardStartX,
-                startY: (int)(isHero
+                x: ReleaseConfig.ScreeshotSizes.CardStartX,
+                y: (int)(isHero
                     ? entityDef.IsLettuceMercenary()
                         ? 384
                         : ReleaseConfig.ScreeshotSizes.CardHeroStartY
